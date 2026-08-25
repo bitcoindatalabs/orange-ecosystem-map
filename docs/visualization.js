@@ -179,8 +179,8 @@ window.switchGroupingMode = function(mode) {
                         }
                     });
                     
-                    applyFilters();
                     populateSidebars();
+                    applyFilters();
                     
                     updateClusterLabels();
                     document.getElementById('cluster-labels-container').style.opacity = '1';
