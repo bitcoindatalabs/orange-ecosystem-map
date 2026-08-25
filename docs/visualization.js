@@ -1,19 +1,8 @@
-
 window.toggleClusterFilter = function(clusterId) {
-    if (activeClusterFilter === clusterId) {
-        activeClusterFilter = null;
+    if (activeClusterFilters.has(clusterId)) {
+        activeClusterFilters.delete(clusterId);
     } else {
-        activeClusterFilter = clusterId;
-    }
-    applyFilters();
-    populateSidebars();
-};
-
-window.toggleCategoryFilter = function(catId) {
-    if (activeCategoryFilter === catId) {
-        activeCategoryFilter = null;
-    } else {
-        activeCategoryFilter = catId;
+        activeClusterFilters.add(clusterId);
     }
     applyFilters();
     populateSidebars();
@@ -58,7 +47,8 @@ let currentLayoutManager = null;
 let selectedNode = null;
 let hoveredNode = null;
 let hoveredEdge = null;
-let currentGroupingMode = 'cluster'; // 'cluster' or 'repo_type'
+let currentGroupingMode = 'semantic'; // 'semantic' or 'network'
+let isAnimating = false;
 
 // Track if layout is running
 let isLayoutRunning = false;
@@ -67,9 +57,7 @@ let isLayoutRunning = false;
 let searchQuery = '';
 let fuse = null;
 let activeClusterFilters = new Set();
-let activeCategoryFilters = new Set();
 let allClusters = new Set();
-let allCategories = new Set();
 let filtersInitialized = false;
 
 window.toggleClusterFilter = function(clusterId) {
@@ -94,26 +82,108 @@ window.uncheckAllClusters = function() {
     populateSidebars();
 };
 
-window.toggleCategoryFilter = function(catId) {
-    if (activeCategoryFilters.has(catId)) {
-        activeCategoryFilters.delete(catId);
-    } else {
-        activeCategoryFilters.add(catId);
+window.switchGroupingMode = function(mode) {
+    if (mode === currentGroupingMode) return;
+    currentGroupingMode = mode;
+    
+    // Update UI toggle buttons
+    document.getElementById('btn-semantic-view').classList.toggle('active', mode === 'semantic');
+    document.getElementById('btn-network-view').classList.toggle('active', mode === 'network');
+    
+    // Update node positions and clusters
+    if (currentGraph) {
+        currentGraph.forEachNode((node, attrs) => {
+            const newX = mode === 'semantic' ? attrs.semantic_x : attrs.network_x;
+            const newY = mode === 'semantic' ? attrs.semantic_y : attrs.network_y;
+            const newCluster = mode === 'semantic' ? attrs.semantic_cluster : attrs.network_cluster;
+            const newClusterName = mode === 'semantic' ? attrs.semantic_cluster_name : attrs.network_cluster_name;
+            
+            currentGraph.setNodeAttribute(node, 'cluster', newCluster);
+            currentGraph.setNodeAttribute(node, 'cluster_name', newClusterName);
+            currentGraph.setNodeAttribute(node, 'target_x', newX);
+            currentGraph.setNodeAttribute(node, 'target_y', newY);
+            
+            // Recompute color based on new cluster
+            currentGraph.setNodeAttribute(node, 'color', getNodeColor({cluster: newCluster}));
+        });
+        
+        // Reset filters when switching modes
+        filtersInitialized = false;
+        
+        if (currentRenderer) {
+            // Animate positions
+            isAnimating = true;
+            const camera = currentRenderer.getCamera();
+            const state = currentRenderer.getGraphState();
+            
+            // Collect target states for animation
+            const targetStates = {};
+            currentGraph.forEachNode((node, attrs) => {
+                targetStates[node] = { x: attrs.target_x, y: attrs.target_y };
+            });
+            
+            // Temporarily hide cluster labels during animation
+            document.getElementById('cluster-labels-container').style.opacity = '0';
+            document.getElementById('cluster-boundaries').style.opacity = '0';
+            
+            // Animate node positions smoothly
+            const duration = 600; // ms
+            const startTime = performance.now();
+            
+            // Store starting positions
+            const startPositions = {};
+            currentGraph.forEachNode((node, attrs) => {
+                startPositions[node] = { x: attrs.x, y: attrs.y };
+            });
+            
+            const animate = (time) => {
+                const progress = Math.min((time - startTime) / duration, 1);
+                // Ease out cubic
+                const ease = 1 - Math.pow(1 - progress, 3);
+                
+                currentGraph.forEachNode((node, attrs) => {
+                    const startX = startPositions[node].x;
+                    const startY = startPositions[node].y;
+                    const targetX = attrs.target_x;
+                    const targetY = attrs.target_y;
+                    
+                    // Handle edge cases where data might be missing
+                    if (startX !== undefined && targetX !== undefined) {
+                        const currentX = startX + (targetX - startX) * ease;
+                        const currentY = startY + (targetY - startY) * ease;
+                        
+                        currentGraph.setNodeAttribute(node, 'x', currentX);
+                        currentGraph.setNodeAttribute(node, 'y', currentY);
+                    }
+                });
+                
+                currentRenderer.refresh();
+                
+                if (progress < 1) {
+                    requestAnimationFrame(animate);
+                } else {
+                    // Snap to final positions
+                    currentGraph.forEachNode((node, attrs) => {
+                        if (attrs.target_x !== undefined) {
+                            currentGraph.setNodeAttribute(node, 'x', attrs.target_x);
+                            currentGraph.setNodeAttribute(node, 'y', attrs.target_y);
+                        }
+                    });
+                    
+                    applyFilters();
+                    populateSidebars();
+                    
+                    updateClusterLabels();
+                    document.getElementById('cluster-labels-container').style.opacity = '1';
+                    document.getElementById('cluster-boundaries').style.opacity = '1';
+                    isAnimating = false;
+                    currentRenderer.refresh();
+                }
+            };
+            
+            requestAnimationFrame(animate);
+        }
     }
-    applyFilters();
-    populateSidebars();
-};
-
-window.checkAllCategories = function() {
-    activeCategoryFilters = new Set(allCategories);
-    applyFilters();
-    populateSidebars();
-};
-
-window.uncheckAllCategories = function() {
-    activeCategoryFilters.clear();
-    applyFilters();
-    populateSidebars();
 };
 
 
@@ -150,14 +220,10 @@ function getStringColor(str) {
 }
 
 function getNodeColor(attrs) {
-    if (currentGroupingMode === 'repo_type') {
-        return getStringColor(attrs.repo_type);
-    } else {
-        const cluster = attrs.cluster;
-        if (cluster === undefined || cluster === null) return CLUSTER_COLORS.DEFAULT;
-        const colorIndex = cluster % 15;
-        return CLUSTER_COLORS[colorIndex] || CLUSTER_COLORS.DEFAULT;
-    }
+    const cluster = attrs.cluster;
+    if (cluster === undefined || cluster === null) return CLUSTER_COLORS.DEFAULT;
+    const colorIndex = cluster % 15;
+    return CLUSTER_COLORS[colorIndex] || CLUSTER_COLORS.DEFAULT;
 }
 
 function getNodeSize(stars, maxStars) {
@@ -296,6 +362,16 @@ async function initVisualization() {
                 x: node.x,
                 y: node.y,
                 
+                // Dual layout data
+                semantic_x: node.semantic_x,
+                semantic_y: node.semantic_y,
+                semantic_cluster: node.semantic_cluster,
+                semantic_cluster_name: node.semantic_cluster_name,
+                network_x: node.network_x,
+                network_y: node.network_y,
+                network_cluster: node.network_cluster,
+                network_cluster_name: node.network_cluster_name,
+                
                 // Visibility state
                 hidden: false
             };
@@ -413,7 +489,9 @@ async function initVisualization() {
         // 5. Final render step
         
         currentRenderer.on('afterRender', () => {
-            updateClusterLabels();
+            if (!isAnimating) {
+                updateClusterLabels();
+            }
         });
         
         currentRenderer.refresh();
@@ -432,7 +510,6 @@ async function initVisualization() {
 function populateSidebars() {
     if (!currentGraph) return;
     const clusters = {};
-    const categories = {};
     
     currentGraph.forEachNode((node, attrs) => {
         // Collect clusters
@@ -445,32 +522,18 @@ function populateSidebars() {
             }
             clusters[attrs.cluster].count++;
         }
-        
-        // Collect categories
-        if (attrs.repo_type) {
-            if (!categories[attrs.repo_type]) {
-                categories[attrs.repo_type] = {
-                    name: attrs.repo_type,
-                    count: 0
-                };
-            }
-            categories[attrs.repo_type].count++;
-        }
     });
     
-    
-    // Initialize filters on first run
+    // Initialize filters on first run or when switching modes
     if (!filtersInitialized) {
+        allClusters.clear();
         Object.keys(clusters).forEach(id => allClusters.add(parseInt(id)));
-        Object.keys(categories).forEach(id => allCategories.add(id));
         activeClusterFilters = new Set(allClusters);
-        activeCategoryFilters = new Set(allCategories);
         filtersInitialized = true;
     }
 
     // Get max counts for bar charts
     const maxClusterCount = Math.max(...Object.values(clusters).map(c => c.count), 1);
-    const maxCategoryCount = Math.max(...Object.values(categories).map(c => c.count), 1);
 
     // Populate Clusters Accordion
     const clustersContent = document.getElementById('clusters-list');
@@ -497,30 +560,6 @@ function populateSidebars() {
             `;
         });
         clustersContent.innerHTML = html;
-    }
-    
-    // Populate Categories Accordion
-    const categoriesContent = document.getElementById('categories-list');
-    if (categoriesContent) {
-        let html = '';
-        Object.keys(categories).sort((a,b) => categories[b].count - categories[a].count).forEach(catId => {
-            const cat = categories[catId];
-            const color = getStringColor(catId);
-            const isSelected = activeCategoryFilters.has(catId);
-            const barWidth = (cat.count / maxCategoryCount) * 100;
-            const circleStyle = isSelected ? `background-color: ${color};` : `border: 2px solid ${color};`;
-            
-            html += `
-                <div class="list-item ${!isSelected ? 'dimmed' : ''}" onclick="window.toggleCategoryFilter('${catId}')">
-                    <div class="cluster-circle" style="${circleStyle}"></div>
-                    <div class="list-content-wrapper">
-                        <div class="list-label" style="font-size: 13px;">${cat.name}</div>
-                        <div class="list-bar" style="width: ${barWidth}%;"></div>
-                    </div>
-                </div>
-            `;
-        });
-        categoriesContent.innerHTML = html;
     }
 }
 
@@ -561,7 +600,6 @@ function setupInteractions() {
         selectedNode = null;
         openNodeDetails(null);
         activeClusterFilters = new Set(allClusters);
-        activeCategoryFilters = new Set(allCategories);
         searchQuery = '';
         const searchInput = document.getElementById('search-input');
         if (searchInput) searchInput.value = '';
@@ -644,13 +682,6 @@ function applyFilters() {
         // Filter by active cluster
         if (attrs.cluster !== undefined && attrs.cluster !== null) {
             if (!activeClusterFilters.has(attrs.cluster)) {
-                isHidden = true;
-            }
-        }
-        
-        // Filter by active category
-        if (attrs.repo_type) {
-            if (!activeCategoryFilters.has(attrs.repo_type)) {
                 isHidden = true;
             }
         }
