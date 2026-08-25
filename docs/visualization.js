@@ -124,8 +124,6 @@ window.switchGroupingMode = function(mode) {
         if (currentRenderer) {
             // Animate positions
             isAnimating = true;
-            const camera = currentRenderer.getCamera();
-            const state = currentRenderer.getGraphState();
             
             // Collect target states for animation
             const targetStates = {};
