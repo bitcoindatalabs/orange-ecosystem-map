@@ -86,6 +86,11 @@ window.switchGroupingMode = function(mode) {
     if (mode === currentGroupingMode) return;
     currentGroupingMode = mode;
     
+    // Update URL without reloading page
+    const url = new URL(window.location);
+    url.searchParams.set('mode', mode);
+    window.history.replaceState({}, '', url);
+    
     // Update UI toggle buttons
     document.getElementById('btn-semantic-view').classList.toggle('active', mode === 'semantic');
     document.getElementById('btn-network-view').classList.toggle('active', mode === 'network');
@@ -97,12 +102,6 @@ window.switchGroupingMode = function(mode) {
             const newY = mode === 'semantic' ? attrs.semantic_y : attrs.network_y;
             const newCluster = mode === 'semantic' ? attrs.semantic_cluster : attrs.network_cluster;
             const newClusterName = mode === 'semantic' ? attrs.semantic_cluster_name : attrs.network_cluster_name;
-            
-            if (node === 'Michal2SAB/Bitcoin-Stealer' || attrs.label === 'Bitcoin-Stealer') {
-                console.log('DEBUG MODE:', mode);
-                console.log('DEBUG BEFORE:', JSON.stringify(attrs));
-                console.log('DEBUG NEW VALUES:', { newX, newY, newCluster, newClusterName });
-            }
 
             currentGraph.setNodeAttribute(node, 'cluster', newCluster);
             currentGraph.setNodeAttribute(node, 'cluster_name', newClusterName);
@@ -111,11 +110,6 @@ window.switchGroupingMode = function(mode) {
             
             // Recompute color based on new cluster
             currentGraph.setNodeAttribute(node, 'color', getNodeColor({cluster: newCluster}));
-            
-            if (node === 'Michal2SAB/Bitcoin-Stealer' || attrs.label === 'Bitcoin-Stealer') {
-                const afterAttrs = currentGraph.getNodeAttributes(node);
-                console.log('DEBUG AFTER:', JSON.stringify(afterAttrs));
-            }
         });
         
         // Reset filters when switching modes
@@ -504,6 +498,16 @@ async function initVisualization() {
         });
         
         currentRenderer.refresh();
+        
+        // 6. Check URL for specific mode
+        const urlParams = new URLSearchParams(window.location.search);
+        const urlMode = urlParams.get('mode');
+        if (urlMode === 'network' && currentGroupingMode !== 'network') {
+            // Delay slightly to let initial render settle
+            setTimeout(() => {
+                switchGroupingMode('network');
+            }, 100);
+        }
         
     } catch (error) {
         console.error("Error initializing visualization:", error);
