@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Orange Ecosystem Map – Bitcoin Developer Network</title>
+
+    <!-- Bitcoin Data Labs styles -->
+    <link rel="stylesheet" href="https://bitcoindatalabs.org/styles/styles.css"
+        onerror="this.onerror=null; this.href='https://sorukumar.github.io/Bitcoin-Data-Labs/styles/styles.css'">
+    <!-- Font Awesome for icons -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <!-- Local styles -->
+    <link rel="stylesheet" href="styles.css">
+
+    <!-- Load dependencies in correct order -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/graphology/0.25.4/graphology.umd.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/sigma.js/2.4.0/sigma.min.js"></script>
+    <!-- Use specific graphology libraries that sigma needs -->
+    <script src="https://cdn.jsdelivr.net/npm/graphology-library/dist/graphology-library.min.js"></script>
+    <!-- Search (Fuse.js) -->
+    <script src="https://cdn.jsdelivr.net/npm/fuse.js@6.6.2/dist/fuse.min.js"></script>
+</head>
+
+<body class="visualization-page">
+    <!-- Bitcoin Data Labs Header -->
+    <div id="header"></div>
+
+    <div id="container">
+        <div id="graph-container">
+            <svg id="cluster-boundaries"
+                style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0;"></svg>
+            <div id="cluster-labels-container"></div>
+            <!-- Network Summary Title -->
+            <div id="network-summary" class="network-summary">
+                <h2 class="summary-title">Visualizing developer communities</h2>
+                <div class="summary-subtitle">
+                    <span id="summary-nodes-count">0</span> repositories mapped &middot; <span
+                        id="summary-devs-count">0</span> developers <span id="summary-nodes-visible"></span>
+                </div>
+            </div>
+
+            <!-- Loading indicator -->
+            <div id="loading-indicator"
+                style="display: none; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); background: var(--surface); padding: 24px 32px; border-radius: 12px; box-shadow: 0 4px 16px rgba(42, 51, 66, 0.15); z-index: 2000; text-align: center;">
+                <i class="fas fa-spinner fa-spin"
+                    style="font-size: 32px; color: var(--primary); margin-bottom: 12px;"></i>
+                <div style="color: var(--text-primary); font-weight: 500;">Loading dataset & computing layout...</div>
+            </div>
+
+            <div class="tooltip" id="tooltip"></div>
+
+            <div class="controls-stacked">
+                <button class="control-btn-icon" id="zoom-in" title="Zoom In"><i class="fas fa-plus"></i></button>
+                <button class="control-btn-icon" id="zoom-out" title="Zoom Out"><i class="fas fa-minus"></i></button>
+                <button class="control-btn-icon" id="reset-view" title="Reset View"><i
+                        class="fas fa-compress-arrows-alt"></i></button>
+            </div>
+        </div>
+
+        <!-- Floating Panels Right -->
+        <div id="floating-panels" class="floating-panels">
+            <div id="sidebar-main" class="panels-stack">
+
+                <!-- Search Card -->
+                <div class="panel-card">
+                    <div class="search-wrapper sidebar-search">
+                        <i class="fas fa-search search-icon"></i>
+                        <input type="text" id="search-input" placeholder="Search in nodes...">
+                    </div>
+                </div>
+
+                <!-- Description Card -->
+                <div class="panel-card accordion-item active">
+                    <button class="accordion-header">
+                        <span><i class="fas fa-info-circle"></i> Description</span>
+                        <i class="fas fa-chevron-up accordion-arrow"></i>
+                    </button>
+                    <div class="accordion-content" style="display: block;">
+                        <p>This map represents a <strong>network</strong> of the Bitcoin Developer Ecosystem.</p>
+                        <p>Each <em>node</em> represents a GitHub repository. Each <em>edge</em> represents developer
+                            overlap (devs who contributed to both repos).</p>
+                        <p>The network is clustered using the Louvain algorithm to discover sub-communities. Nodes sizes
+                            are related to their GitHub stargazers count.</p>
+                    </div>
+                </div>
+
+                <!-- Clusters Card -->
+                <div class="panel-card accordion-item active">
+                    <button class="accordion-header">
+                        <span><i class="fas fa-project-diagram"></i> Clusters</span>
+                        <i class="fas fa-chevron-up accordion-arrow"></i>
+                    </button>
+                    <div class="accordion-content" style="display: block;">
+                        <div class="filter-actions">
+                            <button onclick="window.checkAllClusters()"><i class="far fa-check-circle"></i> Check
+                                all</button>
+                            <button onclick="window.uncheckAllClusters()"><i class="far fa-times-circle"></i> Uncheck
+                                all</button>
+                        </div>
+                        <div id="clusters-list"></div>
+                    </div>
+                </div>
+
+                <!-- Categories Card -->
+                <div class="panel-card accordion-item">
+                    <button class="accordion-header">
+                        <span><i class="fas fa-layer-group"></i> Categories</span>
+                        <i class="fas fa-chevron-down accordion-arrow"></i>
+                    </button>
+                    <div class="accordion-content" style="display: none;">
+                        <div class="filter-actions">
+                            <button onclick="window.checkAllCategories()"><i class="far fa-check-circle"></i> Check
+                                all</button>
+                            <button onclick="window.uncheckAllCategories()"><i class="far fa-times-circle"></i> Uncheck
+                                all</button>
+                        </div>
+                        <div id="categories-list"></div>
+                    </div>
+                </div>
+
+            </div>
+
+            <!-- Details Card -->
+            <div id="sidebar-details" class="panel-card details-card" style="display: none;">
+                <button id="back-to-main" class="back-btn"><i class="fas fa-arrow-left"></i> Back to map</button>
+                <div id="node-details-content"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Bitcoin Data Labs Footer -->
+    <div id="footer"></div>
+
+    <!-- Bitcoin Data Labs App Components -->
+    <script>
+        function loadBitcoinLabsScript(primarySrc, fallbackSrc, callback) {
+            const script = document.createElement('script');
+            script.src = primarySrc;
+            script.onload = callback;
+            script.onerror = () => {
+                const fallback = document.createElement('script');
+                fallback.src = fallbackSrc;
+                fallback.onload = callback;
+                document.head.appendChild(fallback);
+            };
+            document.head.appendChild(script);
+        }
+
+        function getAppHomeUrl() {
+            return window.location.origin + window.location.pathname.replace(/\/[^\/]*$/, '/');
+        }
+
+        loadBitcoinLabsScript(
+            'https://bitcoindatalabs.org/components/app-components.js',
+            'https://sorukumar.github.io/Bitcoin-Data-Labs/components/app-components.js',
+            () => {
+                const appConfig = {
+                    isApp: true,
+                    appName: 'orange-ecosystem-map',
+                    appHomeUrl: getAppHomeUrl()
+                };
+
+                if (window.BitcoinLabsApp && typeof BitcoinLabsApp.init === 'function') {
+                    BitcoinLabsApp.init(appConfig);
+                }
+
+                if (window.BitcoinLabsAppComponents && typeof BitcoinLabsAppComponents.init === 'function') {
+                    BitcoinLabsAppComponents.init(appConfig);
+                }
+            }
+        );
+    </script>
+
+    <!-- Load visualization.js -->
+    <script src="visualization.js"></script>
+</body>
+
+</html>
