@@ -277,6 +277,40 @@ function monotoneChainConvexHull(points) {
     return lower.concat(upper);
 }
 
+// Expand hull outward from centroid by 'padding' pixels
+function expandHull(hull, padding) {
+    if (hull.length < 3) return hull;
+    let cx = 0, cy = 0;
+    hull.forEach(p => { cx += p.x; cy += p.y; });
+    cx /= hull.length;
+    cy /= hull.length;
+    return hull.map(p => {
+        const dx = p.x - cx;
+        const dy = p.y - cy;
+        const dist = Math.sqrt(dx * dx + dy * dy) || 1;
+        return { x: p.x + (dx / dist) * padding, y: p.y + (dy / dist) * padding };
+    });
+}
+
+// Chaikin's corner-cutting: smooth a polygon by iteratively cutting corners.
+// iterations=3 gives a smooth spline-like curve.
+function smoothHull(points, iterations = 3) {
+    if (points.length < 3) return points;
+    let pts = points;
+    for (let iter = 0; iter < iterations; iter++) {
+        const result = [];
+        const n = pts.length;
+        for (let i = 0; i < n; i++) {
+            const p0 = pts[i];
+            const p1 = pts[(i + 1) % n];
+            result.push({ x: 0.75 * p0.x + 0.25 * p1.x, y: 0.75 * p0.y + 0.25 * p1.y });
+            result.push({ x: 0.25 * p0.x + 0.75 * p1.x, y: 0.25 * p0.y + 0.75 * p1.y });
+        }
+        pts = result;
+    }
+    return pts;
+}
+
 // =============================================================================
 // MAIN INITIALIZATION
 // =============================================================================
@@ -463,16 +497,29 @@ async function initVisualization() {
                 // If hovered node, highlight edges connected to it
                 if (isConnectedToHovered) {
                     res.hidden = false;
-                    res.color = '#F7931A';
-                    res.size = originalSize * 1.5;
+                    res.color = 'rgba(247, 147, 26, 0.6)'; // Softer Bitcoin Orange
+                    res.size = originalSize * 1.2; // Slightly thicker than default but less jarring
                     res.zIndex = 2;
                 } 
                 // If a node is selected, highlight its connections
                 else if (isConnectedToSelected) {
                     res.hidden = false;
-                    res.color = '#F7931A'; // Bitcoin Orange for selected connections
-                    res.size = originalSize;
+                    res.color = 'rgba(247, 147, 26, 0.35)'; // Lighter Bitcoin Orange for selected connections
+                    res.size = Math.max(originalSize * 0.8, 0.5); // Narrower
                     res.zIndex = 1;
+                }
+                // P2: In Network mode, show intra-cluster edges as subtle whispers (3% opacity).
+                // This reveals connective tissue without triggering the hairball effect.
+                // Only applied in Network mode — in Semantic mode, edges have no semantic meaning.
+                else if (currentGroupingMode === 'network' && !selectedNode && !hoveredNode) {
+                    const srcCluster = graph.getNodeAttribute(source, 'cluster');
+                    const tgtCluster = graph.getNodeAttribute(target, 'cluster');
+                    if (srcCluster !== undefined && srcCluster === tgtCluster) {
+                        res.hidden = false;
+                        res.color = 'rgba(42, 51, 66, 0.04)'; // BDL --secondary at 4% opacity
+                        res.size = Math.max(originalSize * 0.4, 0.3);
+                        res.zIndex = 0;
+                    }
                 }
                 
                 // Handle hidden state from filters
@@ -749,28 +796,36 @@ function updateClusterLabels() {
         const group = groups[groupId];
         if (group.nodes.length < 3) return; // Need at least 3 nodes for a polygon
         
+        const nodeCount = group.nodes.length;
+        const isLargeCluster = nodeCount >= 15;
+        
         // Convert node positions to screen coordinates
         const viewportPoints = group.nodes.map(n => currentRenderer.graphToViewport({ x: n.x, y: n.y }));
         
-        // Calculate Convex Hull
-        const hull = monotoneChainConvexHull(viewportPoints);
+        // Calculate Convex Hull, then expand + smooth it with Chaikin's algorithm
+        const rawHull = monotoneChainConvexHull(viewportPoints);
+        // Expand the hull outward by ~18px to give nodes breathing room inside the boundary
+        const expandedHull = expandHull(rawHull, 18);
+        // Smooth the corners: 3 iterations creates a soft, organic spline curve
+        const hull = smoothHull(expandedHull, 3);
         
         if (hull.length > 2) {
-            // Calculate Centroid of the hull for the label X coordinate
+            // Calculate label position from the un-smoothed, un-expanded raw hull
+            // (more stable centroid than the smoothed cloud)
             let cx = 0;
             let minY = Infinity;
-            for(let p of hull) { 
+            for(let p of rawHull) { 
                 cx += p.x; 
                 if (p.y < minY) minY = p.y;
             }
-            cx /= hull.length;
+            cx /= rawHull.length;
             
             // Shift up from the topmost node to position outside the cluster
-            let cy = minY - 30;
+            let cy = minY - 36;
 
             const color = currentGroupingMode === 'repo_type' ? getStringColor(groupId) : getNodeColor({cluster: parseInt(groupId)});
             
-            // Draw polygon in SVG
+            // Build smooth SVG path from Chaikin-smoothed points
             let pathD = `M ${hull[0].x} ${hull[0].y}`;
             for (let i = 1; i < hull.length; i++) {
                 pathD += ` L ${hull[i].x} ${hull[i].y}`;
@@ -780,12 +835,26 @@ function updateClusterLabels() {
             const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
             path.setAttribute("d", pathD);
             path.setAttribute("fill", color);
-            path.setAttribute("fill-opacity", "0.04"); // Very transparent
-            path.setAttribute("stroke", color);
-            path.setAttribute("stroke-width", "2");
-            path.setAttribute("stroke-opacity", "0.3");
-            path.setAttribute("stroke-dasharray", "5, 5");
             path.setAttribute("stroke-linejoin", "round");
+            path.setAttribute("stroke-linecap", "round");
+
+            // P1: Conditional boundary rendering based on cluster size.
+            // Large clusters (≥15 repos): dense enough to define their own territory.
+            //   → Fill only, no stroke. The color cloud is its own boundary.
+            // Small clusters (<15 repos): need a visible stroke to feel intentional.
+            //   → Soft solid stroke (no dash) + slightly more visible fill.
+            if (isLargeCluster) {
+                path.setAttribute("fill-opacity", "0.05");
+                path.setAttribute("stroke", "none");
+                path.setAttribute("stroke-width", "0");
+            } else {
+                path.setAttribute("fill-opacity", "0.06");
+                path.setAttribute("stroke", color);
+                path.setAttribute("stroke-width", "1.5");
+                path.setAttribute("stroke-opacity", "0.25");
+                // No stroke-dasharray: solid soft stroke instead of dashed
+            }
+
             svgContainer.appendChild(path);
             
             // Draw Text Label
@@ -806,10 +875,14 @@ function updateClusterLabels() {
                 el.style.opacity = '1';
             }
             
+            // P0-A: Cluster label text uses BDL --text-primary (#2A3342) for legibility.
+            // The colored dot already communicates which cluster this is — the text
+            // doesn't need to repeat the color signal. Light cluster colors (#f0e442,
+            // #56b4e9) failed WCAG AA contrast against white; this fixes that.
             el.innerHTML = `
                 <div class="cluster-label-header">
                     <div class="cluster-label-icon" style="background-color: ${color}"></div>
-                    <div class="cluster-label-text" style="color: ${color}">${group.name}</div>
+                    <div class="cluster-label-text">${group.name}</div>
                 </div>
                 <div class="cluster-label-stats">
                     ${group.nodes.length} repos &nbsp;&middot;&nbsp; ${group.devs.size.toLocaleString()} devs
@@ -918,8 +991,12 @@ function openNodeDetails(nodeId) {
         ? attrs.dev_usernames.map(u => `<span class="dev-tag">${u}</span>`).join('')
         : '<span style="color: var(--text-secondary); font-size: 13px;">No contributor details available.</span>';
     
+    const downloadsHtml = attrs.total_downloads > 0 
+        ? `<div style="margin-bottom: 20px;"><span style="color: var(--text-secondary);"><i class="fas fa-download"></i> Total Downloads:</span> <span style="font-weight: 600;">${attrs.total_downloads.toLocaleString()}</span></div>` 
+        : '';
+
     content.innerHTML = `
-        <div class="info-title" style="color: ${attrs.color}; border-bottom-color: ${attrs.color}40;">
+        <div class="info-title" style="color: ${attrs.color}; border-bottom-color: ${attrs.color}40; font-family: var(--bdl-font-serif); font-size: 20px; letter-spacing: -0.01em;">
             ${attrs.label}
         </div>
         <div class="info-content">
@@ -929,10 +1006,11 @@ function openNodeDetails(nodeId) {
             </div>
             ${attrs.description ? `<div style="margin-bottom: 20px; font-style: italic; color: var(--text-secondary); line-height: 1.4;">"${attrs.description}"</div>` : ''}
             
-            <div style="margin-bottom: 20px; display: flex; justify-content: space-between; font-size: 13px;">
-                <div><span style="color: var(--text-secondary);"><i class="fas fa-calendar-alt"></i> Created:</span> ${createdStr}</div>
-                <div><span style="color: var(--text-secondary);"><i class="fas fa-code-branch"></i> Last Push:</span> ${updatedStr}</div>
+            <div style="margin-bottom: ${attrs.total_downloads > 0 ? '8px' : '20px'}; display: flex; justify-content: space-between; font-size: 13px;">
+                <div><span style="color: var(--text-secondary);"><i class="fas fa-calendar-alt"></i> Created:</span> <span style="font-weight: 500;">${createdStr}</span></div>
+                <div><span style="color: var(--text-secondary);"><i class="fas fa-code-branch"></i> Last Push:</span> <span style="font-weight: 500;">${updatedStr}</span></div>
             </div>
+            ${downloadsHtml}
             
             <h4 style="margin-bottom: 10px; color: var(--text-primary); border-bottom: 1px solid var(--border); padding-bottom: 4px;">The Contributor Funnel</h4>
             <div class="contributor-funnel" style="margin-bottom: 8px;">
@@ -986,9 +1064,11 @@ function openNodeDetails(nodeId) {
                 </div>
             </details>
             
-            <a href="https://github.com/${nodeId}" target="_blank" rel="noopener noreferrer" class="control-btn" style="width: 100%; margin-top: 10px; text-align: center; justify-content: center;">
-                <i class="fab fa-github"></i> View on GitHub <i class="fas fa-external-link-alt" style="font-size: 10px; margin-left: 4px;"></i>
-            </a>
+            <div style="margin-top: 24px; display: flex; justify-content: center;">
+                <a href="https://github.com/${nodeId}" target="_blank" rel="noopener noreferrer" class="btn-ghost" style="width: 100%; text-align: center;">
+                    <i class="fab fa-github" style="margin-right: 6px;"></i> View on GitHub <i class="fas fa-external-link-alt" style="font-size: 10px; margin-left: 4px;"></i>
+                </a>
+            </div>
         </div>
     `;
     
