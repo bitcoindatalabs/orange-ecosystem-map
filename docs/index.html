@@ -151,7 +151,11 @@
                 const appConfig = {
                     isApp: true,
                     appName: 'orange-ecosystem-map',
-                    appHomeUrl: getAppHomeUrl()
+                    appHomeUrl: getAppHomeUrl(),
+                    suiteLinks: [
+                        { name: 'orange-funding-explorer', url: 'https://bitcoindatalabs.github.io/orange-funding-explorer/', icon: 'fas fa-search-dollar' },
+                        { name: 'orange-ecosystem-map', url: 'https://bitcoindatalabs.github.io/orange-ecosystem-map/', icon: 'fas fa-project-diagram' }
+                    ]
                 };
 
                 if (window.BitcoinLabsApp && typeof BitcoinLabsApp.init === 'function') {
